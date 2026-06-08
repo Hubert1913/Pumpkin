@@ -8,9 +8,6 @@ pub(crate) struct NogoodInfo {
     pub(crate) is_learned: bool,
     /// The LBD score of the nogood; this is an indication of how "good" the nogood is.
     pub(crate) lbd: u32,
-    /// Whether the nogood has been marked as deleted; this means that it can be replaced by
-    /// another nogood in the future.
-    pub(crate) is_deleted: bool,
     /// Whether to not allow the nogood to have their activity bumped.
     ///
     /// A single nogood can be bumped at most twice when learning a new nogood. It can appear at
@@ -29,7 +26,6 @@ impl NogoodInfo {
         NogoodInfo {
             is_learned: true,
             lbd,
-            is_deleted: false,
             block_bumps: false,
             activity: 0.0,
         }
@@ -39,7 +35,6 @@ impl NogoodInfo {
         NogoodInfo {
             is_learned: false,
             lbd: 0,
-            is_deleted: false,
             block_bumps: false,
             activity: 0.0,
         }

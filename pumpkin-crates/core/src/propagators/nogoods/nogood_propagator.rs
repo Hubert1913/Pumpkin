@@ -30,7 +30,6 @@ use crate::propagation::PropagatorConstructor;
 use crate::propagation::PropagatorConstructorContext;
 use crate::propagation::ReadDomains;
 use crate::propagators::nogoods::arena_allocator::ArenaAllocator;
-use crate::propagators::nogoods::arena_allocator::NogoodIndex;
 use crate::pumpkin_assert_advanced;
 use crate::pumpkin_assert_eq_simple;
 use crate::pumpkin_assert_extreme;
@@ -52,9 +51,9 @@ pub struct NogoodPropagator {
     /// The [`PredicateId`]s of the nogoods.
     nogood_predicates: ArenaAllocator,
     /// The information corresponding to each nogood; including activity, and LBD.
-    nogood_info: KeyedVec<NogoodIndex, NogoodInfo>,
+    nogood_info: KeyedVec<NogoodId, NogoodInfo>,
     /// The inference codes for the nogoods.
-    inference_codes: KeyedVec<NogoodIndex, InferenceCode>,
+    inference_codes: KeyedVec<NogoodId, InferenceCode>,
     /// Nogoods which are permanently present
     permanent_nogood_ids: Vec<NogoodId>,
     /// Stores all learned nogoods.
@@ -352,11 +351,9 @@ impl Propagator for NogoodPropagator {
             .map(|predicate_id| context.get_predicate(*predicate_id))
             .collect::<Vec<_>>();
 
-        let info_id = self.nogood_predicates.get_nogood_index(&id);
-
         // Update the LBD and activity of the nogood, if appropriate.
-        if !self.nogood_info[info_id].block_bumps && self.nogood_info[info_id].is_learned {
-            self.nogood_info[info_id].block_bumps = true;
+        if !self.nogood_info[id].block_bumps && self.nogood_info[id].is_learned {
+            self.nogood_info[id].block_bumps = true;
             self.bumped_nogoods.push(id);
             // Note that we do not need to take into account the propagated predicate (in position
             // zero), since it will share a decision level with one of the other predicates (if it
@@ -366,30 +363,29 @@ impl Propagator for NogoodPropagator {
                 .compute_lbd(&self.temp_nogood_reason, &context);
 
             // The nogood keeps track of the best lbd encountered.
-            if current_lbd < self.nogood_info[info_id].lbd {
-                self.nogood_info[info_id].lbd = current_lbd;
+            if current_lbd < self.nogood_info[id].lbd {
+                self.nogood_info[id].lbd = current_lbd;
             }
 
             // Nogood activity update.
             //
             // Rescale the nogood activity if bumping would lead to a (too) large activity value.
-            if self.nogood_info[info_id].activity + self.parameters.activity_bump_increment
+            if self.nogood_info[id].activity + self.parameters.activity_bump_increment
                 > self.parameters.max_activity
             {
                 // Rescale the activity of learned nogoods
-                self.learned_nogood_ids.iter().for_each(|i| {
-                    let i = self.nogood_predicates.get_nogood_index(i);
+                self.learned_nogood_ids.iter().for_each(|&i| {
                     self.nogood_info[i].activity /= self.parameters.max_activity;
                 });
                 self.parameters.activity_bump_increment /= self.parameters.max_activity;
             }
 
             // At this point, it is safe to increase the activity value
-            self.nogood_info[info_id].activity += self.parameters.activity_bump_increment;
+            self.nogood_info[id].activity += self.parameters.activity_bump_increment;
         }
         LazyExplanation {
             predicates: self.temp_nogood_reason.as_slice(),
-            inference_code: self.inference_codes[info_id].clone(),
+            inference_code: self.inference_codes[id].clone(),
         }
     }
 }
@@ -715,12 +711,14 @@ impl NogoodPropagator {
                 .expect("A propagating predicate must have a decision level.")
                 > 0
             {
-                self.nogood_info[self.nogood_predicates.get_nogood_index(&nogood_id)].is_deleted =
-                    false;
+                self.nogood_predicates
+                    .get_mut_nogood_entry(nogood_id)
+                    .is_deleted = false;
                 num_nogoods_to_keep -= 1;
             } else {
-                self.nogood_info[self.nogood_predicates.get_nogood_index(&nogood_id)].is_deleted =
-                    true;
+                self.nogood_predicates
+                    .get_mut_nogood_entry(nogood_id)
+                    .is_deleted = true;
             }
         }
 
@@ -733,8 +731,8 @@ impl NogoodPropagator {
         if num_nogoods_to_keep > 0 {
             // Sort learned nogoods increasingly based on LBD
             self.learned_nogood_ids.sort_unstable_by(|id1, id2| {
-                let nogood1 = &self.nogood_info[self.nogood_predicates.get_nogood_index(id1)];
-                let nogood2 = &self.nogood_info[self.nogood_predicates.get_nogood_index(id2)];
+                let nogood1 = &self.nogood_info[id1];
+                let nogood2 = &self.nogood_info[id2];
                 nogood1.lbd.cmp(&nogood2.lbd)
             });
 
@@ -743,8 +741,8 @@ impl NogoodPropagator {
             self.temp_nogood_ids
                 .extend_from_slice(&self.learned_nogood_ids);
             self.temp_nogood_ids.sort_unstable_by(|id1, id2| {
-                let nogood1 = &self.nogood_info[self.nogood_predicates.get_nogood_index(id1)];
-                let nogood2 = &self.nogood_info[self.nogood_predicates.get_nogood_index(id2)];
+                let nogood1 = &self.nogood_info[id1];
+                let nogood2 = &self.nogood_info[id2];
                 nogood2.activity.partial_cmp(&nogood1.activity).unwrap()
             });
 
@@ -754,20 +752,19 @@ impl NogoodPropagator {
                 // First we find a nogood to keep according to LBD
                 // Skip all nogoods that are already retained
                 while lbd_index < num_all_nogoods
-                    && !self.nogood_info[self
+                    && !self
                         .nogood_predicates
-                        .get_nogood_index(&self.learned_nogood_ids[lbd_index])]
-                    .is_deleted
+                        .get_nogood_entry(self.learned_nogood_ids[lbd_index])
+                        .is_deleted
                 {
                     lbd_index += 1;
                 }
 
                 if lbd_index < num_all_nogoods {
                     // Found a nogood to keep based on LBD
-                    self.nogood_info[self
-                        .nogood_predicates
-                        .get_nogood_index(&self.learned_nogood_ids[lbd_index])]
-                    .is_deleted = false;
+                    self.nogood_predicates
+                        .get_mut_nogood_entry(self.learned_nogood_ids[lbd_index])
+                        .is_deleted = false;
                     lbd_index += 1;
                     num_nogoods_to_keep -= 1;
                 }
@@ -775,20 +772,19 @@ impl NogoodPropagator {
                 // Now the same for activity
                 // Skip all nogoods that are already retained
                 while activity_index < num_all_nogoods
-                    && !self.nogood_info[self
+                    && !self
                         .nogood_predicates
-                        .get_nogood_index(&self.temp_nogood_ids[activity_index])]
-                    .is_deleted
+                        .get_nogood_entry(self.temp_nogood_ids[activity_index])
+                        .is_deleted
                 {
                     activity_index += 1;
                 }
 
                 if activity_index < num_all_nogoods {
                     // Found a nogood to keep based on activity
-                    self.nogood_info[self
-                        .nogood_predicates
-                        .get_nogood_index(&self.temp_nogood_ids[activity_index])]
-                    .is_deleted = false;
+                    self.nogood_predicates
+                        .get_mut_nogood_entry(self.temp_nogood_ids[activity_index])
+                        .is_deleted = false;
                     activity_index += 1;
                     num_nogoods_to_keep -= 1;
                 }
@@ -799,9 +795,8 @@ impl NogoodPropagator {
         //
         // Note that this does not remove them from the watchers (yet)
         let num_nogoods_before_removal = self.learned_nogood_ids.len();
-        self.learned_nogood_ids.retain(|&id| {
-            !self.nogood_info[self.nogood_predicates.get_nogood_index(&id)].is_deleted
-        });
+        self.learned_nogood_ids
+            .retain(|&id| !self.nogood_predicates.get_nogood_entry(id).is_deleted);
         let num_nogoods_after_removal = self.learned_nogood_ids.len();
 
         // If at least one nogood has been removed then we need to update the watchers as well
@@ -883,9 +878,12 @@ impl NogoodPropagator {
         for i in 0..self.watch_lists.len() {
             let index = PredicateId::create_from_index(i);
             self.watch_lists[index].retain(|watcher| {
-                let info_index = self.nogood_predicates.get_nogood_index(&watcher.nogood_id);
                 // If the nogood has been deleted, do not keep this watcher
-                if self.nogood_info[info_index].is_deleted {
+                if self
+                    .nogood_predicates
+                    .get_nogood_entry(watcher.nogood_id)
+                    .is_deleted
+                {
                     false
                 } else if NogoodPropagator::has_a_watched_predicate_falsified_at_root_level(
                     &self.nogood_predicates[watcher.nogood_id],
@@ -894,7 +892,9 @@ impl NogoodPropagator {
                 ) {
                     // If the nogood is falsified at the root level, mark the nogood
                     // for deletion, and do not keep this watcher.
-                    self.nogood_info[info_index].is_deleted = true;
+                    self.nogood_predicates
+                        .get_mut_nogood_entry(watcher.nogood_id)
+                        .is_deleted = true;
                     trivial_nogood_deleted = true;
                     false
                 }
@@ -911,7 +911,9 @@ impl NogoodPropagator {
                     // Mark that a nogood has been deleted due to the cached predicate.
                     another_pass_needed = true;
                     trivial_nogood_deleted = true;
-                    self.nogood_info[info_index].is_deleted = true;
+                    self.nogood_predicates
+                        .get_mut_nogood_entry(watcher.nogood_id)
+                        .is_deleted = true;
                     false
                 } else {
                     true
@@ -925,9 +927,11 @@ impl NogoodPropagator {
             for i in 0..self.watch_lists.len() {
                 let index = PredicateId::create_from_index(i);
                 self.watch_lists[index].retain(|watcher| {
-                    let info_index = self.nogood_predicates.get_nogood_index(&watcher.nogood_id);
                     // If the nogood has been deleted, do not keep this watcher
-                    !self.nogood_info[info_index].is_deleted
+                    !self
+                        .nogood_predicates
+                        .get_nogood_entry(watcher.nogood_id)
+                        .is_deleted
                 });
             }
         }
@@ -935,8 +939,11 @@ impl NogoodPropagator {
         // We have deleted a trivial nogood; we need to ensure that it is also removed from the
         // database to ensure that it does not clutter it up.
         if trivial_nogood_deleted {
-            self.learned_nogood_ids.retain(|nogood_id| {
-                !self.nogood_info[self.nogood_predicates.get_nogood_index(nogood_id)].is_deleted
+            self.learned_nogood_ids.retain(|&nogood_id| {
+                !self
+                    .nogood_predicates
+                    .get_nogood_entry(nogood_id)
+                    .is_deleted
             });
         }
     }
@@ -946,8 +953,7 @@ impl NogoodPropagator {
     pub(crate) fn decay_nogood_activities(&mut self) {
         self.parameters.activity_bump_increment /= self.parameters.activity_decay_factor;
         for &id in &self.bumped_nogoods {
-            let info_id = self.nogood_predicates.get_nogood_index(&id);
-            self.nogood_info[info_id].block_bumps = false;
+            self.nogood_info[id].block_bumps = false;
         }
         self.bumped_nogoods.clear();
     }
@@ -1003,10 +1009,13 @@ impl NogoodPropagator {
     ) -> Result<(), Conflict> {
         // This is an inefficient implementation for testing purposes
         let nogood = &self.nogood_predicates[nogood_id];
-        let info_id = self.nogood_predicates.get_nogood_index(&nogood_id);
-        let inference_code = &self.inference_codes[info_id];
+        let inference_code = &self.inference_codes[nogood_id];
 
-        if self.nogood_info[info_id].is_deleted {
+        if self
+            .nogood_predicates
+            .get_nogood_entry(nogood_id)
+            .is_deleted
+        {
             // The nogood has already been deleted, meaning that it could be that the call to
             // `propagate` would not find any propagations using it due to the watchers being
             // deleted
@@ -1098,7 +1107,11 @@ impl NogoodPropagator {
         for nogood_id in self.nogood_predicates.nogoods_ids() {
             let nogood_predicates = &self.nogood_predicates[nogood_id];
 
-            if self.nogood_info[self.nogood_predicates.get_nogood_index(&nogood_id)].is_deleted {
+            if self
+                .nogood_predicates
+                .get_nogood_entry(nogood_id)
+                .is_deleted
+            {
                 // If the clause is deleted then it will have no watchers
                 assert!(
                     !is_watching(nogood_predicates[0], nogood_id)
