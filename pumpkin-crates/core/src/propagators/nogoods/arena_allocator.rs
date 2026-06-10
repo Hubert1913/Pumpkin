@@ -33,6 +33,9 @@ pub(crate) struct ArenaAllocator {
     /// Note that it is lazily initialised, so that this memory is only allocated the first time
     /// that a nogood is added to the arena.
     initial_capacity: usize,
+    notified: bool,
+    notified_1g: bool,
+    notified_2g: bool,
 }
 
 #[derive(Clone, Copy, Debug, Hash)]
@@ -55,6 +58,9 @@ impl ArenaAllocator {
             nogood_id_to_index: HashMap::default(),
             current_index: 0,
             initial_capacity: capacity,
+            notified: false,
+            notified_1g: false,
+            notified_2g: false,
         }
     }
 
@@ -77,6 +83,23 @@ impl ArenaAllocator {
         self.nogoods
             .push(PredicateId::create_from_index(nogood.len()));
         self.nogoods.extend(nogood);
+
+        let len = self.nogoods.len() * 4;
+
+        if len > 100_000_000 && !self.notified {
+            println!("Nogoods exceeded 100MB");
+            self.notified = true;
+        }
+
+        if len > 1_000_000_000 && !self.notified_1g {
+            println!("Nogoods exceeded 1GB");
+            self.notified_1g = true;
+        }
+
+        if len > 2_000_000_000 && !self.notified_2g {
+            println!("Nogoods exceeded 2GB");
+            self.notified_2g = true;
+        }
 
         nogood_id
     }
